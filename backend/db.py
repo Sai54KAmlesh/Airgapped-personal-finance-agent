@@ -1,9 +1,11 @@
 import sqlite3
 
 def connect(path="data/finance.db"):
-    con = sqlite3.connect(path)
+    con = sqlite3.connect(path, timeout=5.0)
     con.row_factory = sqlite3.Row                # lets you read rows like row["amount"]
     con.execute("PRAGMA journal_mode=WAL")       # safer and faster for a dashboard reading while we write
+    con.execute("PRAGMA foreign_keys=ON")
+    con.execute("PRAGMA busy_timeout=5000")
     return con
 
 def init(con):
@@ -57,7 +59,9 @@ def apply_correction(con, txn_id, category):
     row = con.execute("SELECT merchant FROM transactions WHERE id=?", (txn_id,)).fetchone()
     if row is None:
         raise KeyError(txn_id)
-    pattern = row["merchant"].strip().lower()
+    pattern = (row["merchant"] or "").strip().lower()
+    if not pattern:
+        raise ValueError("transaction has an empty merchant")
     con.execute("INSERT INTO rules_memory (pattern, category) VALUES (?, ?) "
                 "ON CONFLICT(pattern) DO UPDATE SET category=excluded.category", (pattern, category))
     cur = con.execute("UPDATE transactions SET category=? WHERE type='debit' AND LOWER(TRIM(merchant)) = ?",
