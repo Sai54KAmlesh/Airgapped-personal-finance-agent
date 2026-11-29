@@ -1,9 +1,12 @@
 import json
+import math
 import re
 import urllib.request
 
 OLLAMA = "http://127.0.0.1:11434"      # your own machine only: nothing leaves the device
 MODEL = "qwen2.5:0.5b"
+MAX_SMS_LEN = 500
+MAX_AMOUNT = 10_000_000
 
 PROMPT = """You read bank SMS messages. Extract the transaction as JSON with exactly these keys:
 "type": "debit" (money spent) or "credit" (money received),
@@ -30,7 +33,12 @@ def is_up():
 
 
 def _call(prompt, keep_alive=None):
-    payload = {"model": MODEL, "prompt": prompt, "stream": False, "options": {"temperature": 0}}
+    payload = {
+        "model": MODEL,
+        "prompt": prompt,
+        "stream": False,
+        "options": {"temperature": 0, "num_predict": 120},
+    }
     if keep_alive is not None:
         payload["keep_alive"] = keep_alive
     req = urllib.request.Request(OLLAMA + "/api/generate", json.dumps(payload).encode(),
@@ -45,30 +53,42 @@ def _number(v):
         return None
 
 
+def _sanitize_sms(sms):
+    """Collapse newlines/control chars and bound length to mitigate prompt injection."""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", str(sms or "")).strip()
+    return cleaned[:MAX_SMS_LEN]
+
+
 def ask(sms):
     """Return {'type','amount','merchant'} or None. Never raises: a bad reply just means 'skip this SMS'."""
+    clean_sms = _sanitize_sms(sms)
+    if not clean_sms:
+        return None
     try:
-        text = _call(PROMPT.format(sms=sms))
+        text = _call(PROMPT.format(sms=clean_sms))
     except Exception:
         return None
-    m = re.search(r"\{.*\}", text, re.S)             # small models add chatter around the JSON
+    m = re.search(r"\{[^{}]*\}", text, re.S)       # small models add chatter around the JSON
     if not m:
         return None
     try:
         data = json.loads(m.group(0))
     except json.JSONDecodeError:
         return None
+    if not isinstance(data, dict):
+        return None
 
     if data.get("type") not in ("debit", "credit"):  # "none" = not a transaction
         return None
-    amount, merchant = _number(data.get("amount")), str(data.get("merchant") or "").strip()
-    if not amount or amount <= 0 or not merchant:
+    amount = _number(data.get("amount"))
+    merchant = re.sub(r"[\x00-\x1f\x7f]+", " ", str(data.get("merchant") or "")).strip()[:60]
+    if amount is None or not math.isfinite(amount) or amount <= 0 or amount > MAX_AMOUNT or not merchant:
         return None
     # Safety check: a small model can invent numbers. Only accept an amount that is really in the SMS.
-    digits = sms.replace(",", "")
+    digits = clean_sms.replace(",", "")
     if not (f"{amount:.2f}" in digits or f"{amount:g}" in digits or str(int(amount)) in digits):
         return None
-    return {"type": data["type"], "amount": amount, "merchant": merchant}
+    return {"type": data["type"], "amount": round(amount, 2), "merchant": merchant}
 
 
 def unload():
