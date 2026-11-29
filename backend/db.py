@@ -60,10 +60,11 @@ def apply_correction(con, txn_id, category):
     pattern = row["merchant"].strip().lower()
     con.execute("INSERT INTO rules_memory (pattern, category) VALUES (?, ?) "
                 "ON CONFLICT(pattern) DO UPDATE SET category=excluded.category", (pattern, category))
-    cur = con.execute("UPDATE transactions SET category=? WHERE type='debit' AND LOWER(merchant) LIKE ?",
-                      (category, f"%{pattern}%"))
+    cur = con.execute("UPDATE transactions SET category=? WHERE type='debit' AND LOWER(TRIM(merchant)) = ?",
+                      (category, pattern))
     con.commit()
     return {"pattern": pattern, "category": category, "relabelled": cur.rowcount}
+
 def add_manual_transaction(con, date, ttype, amount, merchant, category):
     """A transaction you typed in yourself (cash, or an SMS the agent never saw)."""
     cur = con.execute(
