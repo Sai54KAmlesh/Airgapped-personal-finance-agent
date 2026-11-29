@@ -36,9 +36,10 @@ KEYWORDS = {
 }
 
 def categorize(merchant, user_rules=()):
-    m = merchant.lower()
+    m = (merchant or "").lower()
     for rule in user_rules:                      # rules you taught the agent come first
-        if rule["pattern"] in m:
+        pattern = rule.get("pattern")
+        if pattern and pattern in m:
             return rule["category"]
     for cat, words in KEYWORDS.items():
         if any(w in m for w in words):
